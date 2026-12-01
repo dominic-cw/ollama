@@ -52,6 +52,11 @@ type DeviceInfo struct {
 	// FreeMemory is the amount of memory currently available on the device for loading models
 	FreeMemory uint64 `json:"free_memory,omitempty"`
 
+	// ReservedMemory is the part of TotalMemory that firmware reserves for an
+	// integrated GPU. The OS cannot use it, so it is not limited by free system
+	// memory the way the rest of an integrated GPU's memory is.
+	ReservedMemory uint64 `json:"reserved_memory,omitempty"`
+
 	// ComputeMajor is the major version of capabilities of the device
 	// if unsupported by the backend, -1 will be returned
 	ComputeMajor int

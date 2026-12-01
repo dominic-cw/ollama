@@ -1601,6 +1601,67 @@ func TestAvailableMemoryForLoadUsesWorstSharedMemoryMeasurement(t *testing.T) {
 			wantAvailable: 12 * format.GigaByte,
 			wantGPUFree:   12 * format.GigaByte,
 		},
+		{
+			name:       "reserved integrated memory is not limited by system free",
+			systemFree: 2 * format.GigaByte,
+			gpus: []ml.DeviceInfo{{
+				DeviceID:       ml.DeviceID{Library: "Vulkan"},
+				Integrated:     true,
+				TotalMemory:    112 * format.GigaByte,
+				ReservedMemory: 96 * format.GigaByte,
+				FreeMemory:     82 * format.GigaByte,
+			}},
+			wantAvailable:     68 * format.GigaByte,
+			wantGPUFree:       82 * format.GigaByte,
+			wantSystemLimited: true,
+		},
+		{
+			name:       "reserved integrated memory with enough system free",
+			systemFree: 20 * format.GigaByte,
+			gpus: []ml.DeviceInfo{{
+				DeviceID:       ml.DeviceID{Library: "Vulkan"},
+				Integrated:     true,
+				TotalMemory:    112 * format.GigaByte,
+				ReservedMemory: 96 * format.GigaByte,
+				FreeMemory:     82 * format.GigaByte,
+			}},
+			wantAvailable: 82 * format.GigaByte,
+			wantGPUFree:   82 * format.GigaByte,
+		},
+		{
+			name:       "used reserved integrated memory falls back to system free",
+			systemFree: 2 * format.GigaByte,
+			gpus: []ml.DeviceInfo{{
+				DeviceID:       ml.DeviceID{Library: "Vulkan"},
+				Integrated:     true,
+				TotalMemory:    112 * format.GigaByte,
+				ReservedMemory: 96 * format.GigaByte,
+				FreeMemory:     10 * format.GigaByte,
+			}},
+			wantAvailable:     2 * format.GigaByte,
+			wantGPUFree:       10 * format.GigaByte,
+			wantSystemLimited: true,
+		},
+		{
+			name:       "mixed gpus keep reserved integrated memory",
+			systemFree: 2 * format.GigaByte,
+			gpus: []ml.DeviceInfo{
+				{
+					DeviceID:   ml.DeviceID{Library: "CUDA"},
+					FreeMemory: 12 * format.GigaByte,
+				},
+				{
+					DeviceID:       ml.DeviceID{Library: "Vulkan"},
+					Integrated:     true,
+					TotalMemory:    112 * format.GigaByte,
+					ReservedMemory: 96 * format.GigaByte,
+					FreeMemory:     82 * format.GigaByte,
+				},
+			},
+			wantAvailable:     80 * format.GigaByte,
+			wantGPUFree:       94 * format.GigaByte,
+			wantSystemLimited: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1611,6 +1672,21 @@ func TestAvailableMemoryForLoadUsesWorstSharedMemoryMeasurement(t *testing.T) {
 			require.Equal(t, tt.wantSystemLimited, systemLimited)
 		})
 	}
+}
+
+func TestAvailableMemoryForGPUReservedIntegratedMemory(t *testing.T) {
+	systemInfo := ml.SystemInfo{FreeMemory: 2 * format.GigaByte}
+	gpu := ml.DeviceInfo{
+		DeviceID:    ml.DeviceID{Library: "Vulkan"},
+		Integrated:  true,
+		TotalMemory: 112 * format.GigaByte,
+		FreeMemory:  82 * format.GigaByte,
+	}
+
+	require.Equal(t, uint64(2*format.GigaByte), availableMemoryForGPU(systemInfo, gpu))
+
+	gpu.ReservedMemory = 96 * format.GigaByte
+	require.Equal(t, uint64(68*format.GigaByte), availableMemoryForGPU(systemInfo, gpu))
 }
 
 func TestSelectLlamaServerPlacement(t *testing.T) {

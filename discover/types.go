@@ -29,7 +29,7 @@ func LogDetails(devices []ml.DeviceInfo) {
 		if dev.Integrated {
 			typeStr = "iGPU"
 		}
-		slog.Info("inference compute",
+		args := []any{
 			"id", dev.ID,
 			"filter_id", dev.FilterID,
 			"library", dev.Library,
@@ -42,7 +42,11 @@ func LogDetails(devices []ml.DeviceInfo) {
 			"type", typeStr,
 			"total", format.HumanBytes2(dev.TotalMemory),
 			"available", format.HumanBytes2(dev.FreeMemory),
-		)
+		}
+		if dev.ReservedMemory > 0 {
+			args = append(args, "reserved", format.HumanBytes2(dev.ReservedMemory))
+		}
+		slog.Info("inference compute", args...)
 	}
 	// CPU inference
 	if len(devices) == 0 {

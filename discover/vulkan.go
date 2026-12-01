@@ -44,6 +44,9 @@ var errWindowsVulkanProbeUnsupported = errors.New("windows vulkan probe unsuppor
 type vulkanPhysicalDevice struct {
 	Name       string
 	Integrated bool
+
+	// DeviceLocalMemory is the total size of the device-local memory heaps.
+	DeviceLocalMemory uint64
 }
 
 var probeLlamaServerVulkanDevices = func(_ []string) ([]vulkanPhysicalDevice, error) {
@@ -52,7 +55,35 @@ var probeLlamaServerVulkanDevices = func(_ []string) ([]vulkanPhysicalDevice, er
 
 func refineLlamaServerDevices(devices []ml.DeviceInfo, libDirs []string) []ml.DeviceInfo {
 	devices = refineLinuxROCmDevices(devices)
-	return refineWindowsVulkanDevices(devices, libDirs)
+	devices = refineWindowsVulkanDevices(devices, libDirs)
+	return applyReservedMemory(devices, firmwareCarveOut)
+}
+
+// applyReservedMemory records how much of each integrated GPU's memory is a
+// firmware carve-out. The OS cannot use that memory, so the scheduler does not
+// limit it to free system memory. carveOut comes from the platform's
+// vulkan_refine file.
+func applyReservedMemory(devices []ml.DeviceInfo, carveOut func(ml.DeviceInfo) uint64) []ml.DeviceInfo {
+	for i := range devices {
+		if devices[i].Integrated {
+			devices[i].ReservedMemory = min(carveOut(devices[i]), devices[i].TotalMemory)
+		}
+	}
+	return devices
+}
+
+// deviceLocalCarveOut returns how much of an integrated GPU's device-local
+// memory is hidden from the OS: the part firmware reserves for the GPU.
+// Hidden memory alone also counts ordinary firmware reservations, and some
+// drivers label shared system memory as device-local, so it takes the smaller
+// of the two.
+func deviceLocalCarveOut(device ml.DeviceInfo, probed []vulkanPhysicalDevice, hiddenMemory uint64) uint64 {
+	for _, probedDevice := range probed {
+		if probedDevice.Integrated && sameVulkanDeviceName(device.Description, probedDevice.Name) {
+			return min(hiddenMemory, probedDevice.DeviceLocalMemory)
+		}
+	}
+	return 0
 }
 
 func refineWindowsVulkanDevices(devices []ml.DeviceInfo, libDirs []string) []ml.DeviceInfo {

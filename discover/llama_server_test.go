@@ -580,3 +580,102 @@ ggml_vulkan: 1 = Intel(R) RaptorLake-S Mobile Graphics Controller (Intel Corpora
 		}
 	})
 }
+
+func TestApplyReservedMemory(t *testing.T) {
+	const gib = uint64(1 << 30)
+
+	tests := []struct {
+		name     string
+		device   ml.DeviceInfo
+		carveOut uint64
+		want     uint64
+	}{
+		{
+			name:     "integrated gpu with carve-out",
+			device:   ml.DeviceInfo{Integrated: true, TotalMemory: 112 * gib},
+			carveOut: 96 * gib,
+			want:     96 * gib,
+		},
+		{
+			name:     "carve-out larger than total is capped",
+			device:   ml.DeviceInfo{Integrated: true, TotalMemory: 112 * gib},
+			carveOut: 128 * gib,
+			want:     112 * gib,
+		},
+		{
+			name:   "integrated gpu without carve-out",
+			device: ml.DeviceInfo{Integrated: true, TotalMemory: 16 * gib},
+			want:   0,
+		},
+		{
+			name:     "discrete gpu",
+			device:   ml.DeviceInfo{TotalMemory: 24 * gib},
+			carveOut: 96 * gib,
+			want:     0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			devices := applyReservedMemory([]ml.DeviceInfo{tt.device}, func(ml.DeviceInfo) uint64 { return tt.carveOut })
+			if got := devices[0].ReservedMemory; got != tt.want {
+				t.Fatalf("reserved memory = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDeviceLocalCarveOut(t *testing.T) {
+	const gib = uint64(1 << 30)
+
+	device := ml.DeviceInfo{Description: "AMD Radeon(TM) 8060S Graphics", Integrated: true}
+
+	tests := []struct {
+		name         string
+		probed       []vulkanPhysicalDevice
+		hiddenMemory uint64
+		want         uint64
+	}{
+		{
+			name:         "carve-out is the device-local heap",
+			probed:       []vulkanPhysicalDevice{{Name: "AMD Radeon(TM) 8060S Graphics", Integrated: true, DeviceLocalMemory: 96 * gib}},
+			hiddenMemory: 96*gib + 350<<20,
+			want:         96 * gib,
+		},
+		{
+			name:         "shared memory reported as device-local is limited to hidden memory",
+			probed:       []vulkanPhysicalDevice{{Name: "AMD Radeon(TM) 8060S Graphics", Integrated: true, DeviceLocalMemory: 16 * gib}},
+			hiddenMemory: 256 << 20,
+			want:         256 << 20,
+		},
+		{
+			name:         "no hidden memory",
+			probed:       []vulkanPhysicalDevice{{Name: "AMD Radeon(TM) 8060S Graphics", Integrated: true, DeviceLocalMemory: 96 * gib}},
+			hiddenMemory: 0,
+			want:         0,
+		},
+		{
+			name: "matches by name and skips discrete devices",
+			probed: []vulkanPhysicalDevice{
+				{Name: "AMD Radeon RX 7900 XTX", DeviceLocalMemory: 24 * gib},
+				{Name: "AMD Radeon(TM) 8060S Graphics", Integrated: true, DeviceLocalMemory: 96 * gib},
+			},
+			hiddenMemory: 128 * gib,
+			want:         96 * gib,
+		},
+		{
+			name:         "device not found",
+			probed:       []vulkanPhysicalDevice{{Name: "Intel(R) Arc(TM) Graphics", Integrated: true, DeviceLocalMemory: 96 * gib}},
+			hiddenMemory: 96 * gib,
+			want:         0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := deviceLocalCarveOut(device, tt.probed, tt.hiddenMemory); got != tt.want {
+				t.Fatalf("carve-out = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

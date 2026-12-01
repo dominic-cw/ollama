@@ -961,11 +961,14 @@ func nextLowerAutoNumCtx(numCtx int) (int, bool) {
 
 func availableMemoryForLoad(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo) (available, gpuFree uint64, systemLimited bool) {
 	var sharedGPUFree uint64
+	var reservedGPUFree uint64
 	var discreteGPUFree uint64
 	for _, gpu := range gpus {
 		gpuFree += gpu.FreeMemory
 		if gpu.Integrated {
-			sharedGPUFree += gpu.FreeMemory
+			reservedFree, sharedFree := integratedGPUFree(gpu)
+			reservedGPUFree += reservedFree
+			sharedGPUFree += sharedFree
 		} else {
 			discreteGPUFree += gpu.FreeMemory
 		}
@@ -975,9 +978,10 @@ func availableMemoryForLoad(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo) (ava
 	// baseline. updateFreeSpace has already subtracted known Ollama runner
 	// allocations from that baseline. Current system free memory is a separate
 	// live measurement that already includes those loaded runners, so use the
-	// smaller value for shared-memory GPUs without discounting discrete VRAM.
+	// smaller value for shared-memory GPUs without discounting discrete VRAM
+	// or memory that firmware reserves for the iGPU.
 	if systemInfo.FreeMemory > 0 && sharedGPUFree > 0 && systemInfo.FreeMemory < sharedGPUFree {
-		return discreteGPUFree + systemInfo.FreeMemory, gpuFree, true
+		return discreteGPUFree + reservedGPUFree + systemInfo.FreeMemory, gpuFree, true
 	}
 
 	return gpuFree, gpuFree, false
@@ -1151,11 +1155,30 @@ func hasDiscreteGPU(gpus []ml.DeviceInfo) bool {
 }
 
 func availableMemoryForGPU(systemInfo ml.SystemInfo, gpu ml.DeviceInfo) uint64 {
-	if gpu.Integrated && systemInfo.FreeMemory > 0 && systemInfo.FreeMemory < gpu.FreeMemory {
-		return systemInfo.FreeMemory
+	if gpu.Integrated && systemInfo.FreeMemory > 0 {
+		reservedFree, sharedFree := integratedGPUFree(gpu)
+		if systemInfo.FreeMemory < sharedFree {
+			return reservedFree + systemInfo.FreeMemory
+		}
 	}
 
 	return gpu.FreeMemory
+}
+
+// integratedGPUFree splits an integrated GPU's free memory into the part in
+// firmware-reserved memory and the part drawn from system memory. Allocations
+// fill reserved memory first, so free memory beyond the system-backed part of
+// TotalMemory is reserved.
+func integratedGPUFree(gpu ml.DeviceInfo) (reservedFree, sharedFree uint64) {
+	if gpu.ReservedMemory == 0 {
+		return 0, gpu.FreeMemory
+	}
+
+	sharedTotal := gpu.TotalMemory - min(gpu.ReservedMemory, gpu.TotalMemory)
+	if gpu.FreeMemory > sharedTotal {
+		reservedFree = gpu.FreeMemory - sharedTotal
+	}
+	return reservedFree, gpu.FreeMemory - reservedFree
 }
 
 func logSelectedGPUGroup(all, selected []ml.DeviceInfo) {
