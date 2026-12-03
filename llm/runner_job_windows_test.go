@@ -76,3 +76,13 @@ func startRunnerJobHelper(t *testing.T) *exec.Cmd {
 	})
 	return cmd
 }
+
+func TestTrimRunnerWorkingSet(t *testing.T) {
+	runner := startRunnerJobHelper(t)
+	if err := TrimRunnerWorkingSet(runner.Process.Pid); err != nil {
+		t.Fatalf("TrimRunnerWorkingSet(%d): %v", runner.Process.Pid, err)
+	}
+	if err := TrimRunnerWorkingSet(-1); err == nil {
+		t.Fatal("TrimRunnerWorkingSet(-1) succeeded for a missing process")
+	}
+}

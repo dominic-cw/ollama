@@ -62,3 +62,17 @@ func assignProcessToJob(job windows.Handle, pid int) error {
 
 	return windows.AssignProcessToJobObject(job, process)
 }
+
+// TrimRunnerWorkingSet moves a runner's resident pages to the standby list.
+// Windows keeps a mapped model file resident after its weights are copied to
+// the GPU; trimmed pages count as available memory again and are read back
+// from the file cache if the runner touches them.
+func TrimRunnerWorkingSet(pid int) error {
+	process, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(process)
+
+	return windows.SetProcessWorkingSetSizeEx(process, ^uintptr(0), ^uintptr(0), 0)
+}

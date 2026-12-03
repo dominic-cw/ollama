@@ -1519,6 +1519,85 @@ func TestSchedLlamaServerPredictionUsesTotalParallelContext(t *testing.T) {
 	require.False(t, called, "preflight prediction should reject before spawning llama-server")
 }
 
+func TestSchedTrimsLoadedRunnersBeforeEvicting(t *testing.T) {
+	tests := []struct {
+		name          string
+		integrated    bool
+		freeAfterTrim uint64
+		wantTrimmed   bool
+		wantEvict     bool
+	}{
+		{
+			name:          "trimming frees enough system memory",
+			integrated:    true,
+			freeAfterTrim: 26 * format.GigaByte,
+			wantTrimmed:   true,
+			wantEvict:     false,
+		},
+		{
+			name:          "trimming does not free enough system memory",
+			integrated:    true,
+			freeAfterTrim: 1 * format.MegaByte,
+			wantTrimmed:   true,
+			wantEvict:     true,
+		},
+		{
+			name:          "gpu memory is the limit",
+			integrated:    false,
+			freeAfterTrim: 26 * format.GigaByte,
+			wantTrimmed:   false,
+			wantEvict:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, done := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer done()
+
+			s := InitScheduler(ctx)
+			s.waitForRecovery = 10 * time.Millisecond
+
+			gpu := ml.DeviceInfo{DeviceID: ml.DeviceID{Library: "Vulkan"}, Integrated: tt.integrated, TotalMemory: 32 * format.GigaByte}
+			gpu.FreeMemory = 26 * format.GigaByte
+			if !tt.integrated {
+				gpu.FreeMemory = 1 * format.MegaByte
+			}
+
+			systemFree := uint64(1 * format.MegaByte)
+			s.getSystemInfoFn = func() ml.SystemInfo {
+				return ml.SystemInfo{TotalMemory: 32 * format.GigaByte, FreeMemory: systemFree}
+			}
+			trimmed := 0
+			s.trimRunnerFn = func(int) error {
+				trimmed++
+				systemFree = tt.freeAfterTrim
+				return nil
+			}
+
+			s.loadedMu.Lock()
+			s.loaded["existing-model"] = &runnerRef{
+				llama:    &mockLlm{modelPath: "existing"},
+				modelKey: "existing-model",
+			}
+			s.loadedMu.Unlock()
+
+			scenario := newScenarioRequestWithContext(t, ctx, "new-model", 1*format.MegaByte, nil, nil, 4096)
+			scenario.req.opts.NumCtx = 4096
+			called := false
+			s.newServerFn = func(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, model string, f *gguf.Model, adapters []string, projectors []string, opts api.Options, numParallel int, _ llm.LlamaServerConfig) (llm.LlamaServer, error) {
+				called = true
+				return scenario.srv, nil
+			}
+
+			needEvict := s.load(scenario.req, s.getSystemInfoFn(), []ml.DeviceInfo{gpu}, true)
+			require.Equal(t, tt.wantEvict, needEvict)
+			require.Equal(t, !tt.wantEvict, called)
+			require.Equal(t, tt.wantTrimmed, trimmed > 0)
+		})
+	}
+}
+
 func TestAvailableMemoryForLoadUsesWorstSharedMemoryMeasurement(t *testing.T) {
 	tests := []struct {
 		name              string

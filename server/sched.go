@@ -77,6 +77,7 @@ type Scheduler struct {
 	newServerFn     func(systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, model string, f *gguf.Model, adapters []string, projectors []string, opts api.Options, numParallel int, config llm.LlamaServerConfig) (llm.LlamaServer, error)
 	getGpuFn        func(ctx context.Context, runners []ml.FilteredRunnerDiscovery) []ml.DeviceInfo
 	getSystemInfoFn func() ml.SystemInfo
+	trimRunnerFn    func(pid int) error
 	waitForRecovery time.Duration
 }
 
@@ -130,6 +131,7 @@ func InitScheduler(ctx context.Context) *Scheduler {
 		newServerFn:     llm.NewLlamaServer,
 		getGpuFn:        discover.GPUDevices,
 		getSystemInfoFn: discover.GetSystemInfo,
+		trimRunnerFn:    llm.TrimRunnerWorkingSet,
 		waitForRecovery: 5 * time.Second,
 	}
 	sched.loadFn = sched.load
@@ -592,6 +594,13 @@ func (s *Scheduler) load(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.De
 			// we predict it won't fit, evict before spawning.
 			if requireFull && !explicitPartialGPUOffload(launchOpts, f) && len(s.loaded) > 0 && len(loadGpus) > 0 {
 				freeMemory, gpuFreeMemory, systemLimited := availableMemoryForPlacement(systemInfo, loadGpus, launchOpts)
+				// Loaded runners can hold system memory the OS could reclaim, such
+				// as mapped model files already copied to the GPU. Release it and
+				// check again before evicting a model.
+				if predictedForLoad > freeMemory*80/100 && systemLimited && s.trimLoadedRunnersLocked() {
+					systemInfo = s.getSystemInfoFn()
+					freeMemory, gpuFreeMemory, systemLimited = availableMemoryForPlacement(systemInfo, loadGpus, launchOpts)
+				}
 				// Use 80% of free memory as threshold to leave headroom.
 				if predictedForLoad > freeMemory*80/100 {
 					slog.Info("llama-server model predicted to exceed available memory, evicting",
@@ -1306,6 +1315,18 @@ func modelFileSize(paths ...string) uint64 {
 		size += uint64(info.Size())
 	}
 	return size
+}
+
+// trimLoadedRunnersLocked asks the OS to reclaim memory held by loaded
+// runners and reports whether any runner was trimmed. loadedMu must be held.
+func (s *Scheduler) trimLoadedRunnersLocked() bool {
+	trimmed := false
+	for _, r := range s.loaded {
+		if r.llama != nil && s.trimRunnerFn(r.llama.Pid()) == nil {
+			trimmed = true
+		}
+	}
+	return trimmed
 }
 
 func (s *Scheduler) loadedMmapModelSizeLocked() uint64 {
